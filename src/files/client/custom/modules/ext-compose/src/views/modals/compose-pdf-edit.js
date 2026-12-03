@@ -26,176 +26,387 @@
  * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
  ************************************************************************/
 
-/** @module ext-compose:views/modals/compose-sms-edit */
-
 import ModalView from 'views/modal';
+import Model from 'model';
 
 /**
- * Modal used to compose and send an SMS from a record detail view.
+ * Modale de composition d'un document PDF à partir d'un template.
+ *
+ * Options attendues :
+ * - `parentType` {string} Type de l'entité courante (ex. Account).
+ * - `parentId` {string} Id de l'entité courante.
+ *
+ * Le modèle de la modale est indépendant de l'enregistrement parent.
  */
-export default class ComposeSmsEditModalView extends ModalView {
+export default class ComposePdfModalView extends ModalView {
 
-    template = 'ext-compose:modals/compose-sms-edit'
+    /** @inheritDoc */
+    isWide = true;
 
-    className = 'dialog dialog-record'
+    /** @inheritDoc */
+    sideView = false;
 
-    /** Maximum number of characters of a single SMS. */
-    maxLength = 160
+    /** @inheritDoc */
+    templateContent = `<div class="record no-side-margin">{{{record}}}</div>`;
 
-    events = {
-        /** @this ComposeSmsEditModalView */
-        'input textarea[name="message"]': function () {
-            this.updateCharacterCount();
-        },
+    /**
+     * Valeurs par défaut fusionnées avec le modèle au moment de l'impression.
+     *
+     * @type {Object<string, *>}
+     */
+    templateDefaults = {
+        body: '',
+        templateBody: '',
+        header: '',
+        footer: '',
+        leftMargin: 10,
+        rightMargin: 10,
+        topMargin: 10,
+        bottomMargin: 10,
+        printFooter: false,
+        printHeader: false,
+        footerPosition: 10,
+        headerPosition: 0,
+        pageOrientation: 'Portrait',
+        pageFormat: 'A4',
+        pageWidth: 0,
+        pageHeight: 0,
+        fontFace: 'Arial',
+        title: '',
+        style: '',
+        fileName: 'file.pdf',
+    };
+
+    /**
+     * Vrai si `templateBody` a été modifié à la main depuis le dernier chargement.
+     *
+     * @type {boolean}
+     */
+    isBodyChanged = false;
+
+    /**
+     * Vrai pendant un chargement programmatique : les `set` ne comptent alors
+     * pas comme une modification de l'utilisateur.
+     *
+     * @type {boolean}
+     */
+    isLoadingTemplate = false;
+
+    /**
+     * Dernier template appliqué avec succès (pour restaurer le champ si l'utilisateur annule).
+     *
+     * @type {{id: ?string, name: ?string}}
+     */
+    currentTemplate = {id: null, name: null};
+
+    /** @inheritDoc */
+    setup() {
+        super.setup();
+
+        this.headerText = this.translate('composeTemplate', 'labels');
+
+        this.buttonList.push({
+            name: 'print',
+            text: this.translate('Print', 'labels'),
+            style: 'primary',
+            onClick: () => this.actionPrint(),
+        });
+
+        this.buttonList.push({
+            name: 'cancel',
+            label: 'Cancel',
+        });
+
+        // Modèle indépendant du compte
+        this.model = new Model();
+        this.model.name = 'Template';
+        this.model.setDefs({
+            fields: {
+                selectTemplate: {type: 'link', entity: 'Template'},
+                body: {type: 'wysiwyg'},
+            },
+        });
+        this.model.set({
+            parentType: this.options.parentType,
+            parentId: this.options.parentId,
+        });
+
+        this.listenTo(this.model, 'change:templateBody', () => {
+            if (!this.isLoadingTemplate) {
+                this.isBodyChanged = true;
+            }
+        });
+
+        this.listenTo(this.model, 'change:selectTemplateId', () => this.onTemplateSelected());
+
+        this.createView('record', 'views/record/edit-for-modal', {
+            selector: '.record',
+            model: this.model,
+            detailLayout: this.getDetailLayout(),
+        });
     }
 
-    setup() {
-        /**
-         * Options passed by the compose handler.
-         *
-         * @type {{
-         *   model: import('model').default,
-         *   entityType: string,
-         *   entityId: string,
-         * } & Record<string, *>}
-         */
-        const options = this.options;
+    /**
+     * Un template est choisi : demande confirmation si le contenu a été modifié à la main.
+     */
+    onTemplateSelected() {
+        const id = this.model.get('selectTemplateId');
 
-        this.model = options.model;
-        this.entityType = options.entityType;
-        this.entityId = options.entityId;
+        if (!id || this.isLoadingTemplate) {
+            return;
+        }
 
-        /**
-         * Mobile numbers of the record, as returned by the server.
-         *
-         * @type {{
-         *   phoneNumber: string,
-         *   primary: boolean,
-         *   optOut: boolean,
-         *   typeLabel: string|null,
-         * }[]}
-         */
-        this.phoneNumbers = [];
+        const body = this.model.get('templateBody') || '';
 
-        this.headerText = this.translate('composeSms', 'labels');
+        if (body !== '' && this.isBodyChanged) {
+            this.confirm({
+                message: this.translate('confirmReplaceBody', 'messages', 'Global'),
+                confirmText: this.translate('Yes'),
+            })
+                .then(() => this.loadTemplate(id))
+                // Si votre version rejette la promesse sur « Non », on restaure le champ.
+                .catch(() => this.revertSelection());
 
-        this.buttonList = [
+            return;
+        }
+
+        this.loadTemplate(id);
+    }
+
+    /**
+     * Remet dans le champ le dernier template appliqué, sans relancer le chargement.
+     */
+    revertSelection() {
+        this.isLoadingTemplate = true;
+
+        this.model.set({
+            selectTemplateId: this.currentTemplate.id,
+            selectTemplateName: this.currentTemplate.name,
+        });
+
+        this.isLoadingTemplate = false;
+    }
+
+    /**
+     * Charge le template préparé pour l'entité parente et remplit le modèle.
+     *
+     * @param {string} templateId
+     */
+    loadTemplate(templateId) {
+        this.isLoadingTemplate = true;
+        Espo.Ui.notifyWait();
+
+        this.getModelFactory().create('Template', template => {
+
+            template.id = templateId;
+
+            template.fetch()
+                .then(() => {
+                    return Espo.Ajax.postRequest(
+                        `Template/${templateId}/ComposePdfPrepare`,
+                        {
+                            parentType: this.model.get('parentType'),
+                            parentId: this.model.get('parentId'),
+                        }
+                    );
+                })
+                .then(data => {
+                    this.model.set({
+                        body: data.body,
+                        templateBody: data.body,
+                        header: data.header,
+                        footer: data.footer,
+                        style: data.style,
+                        pageOrientation: data.pageOrientation,
+                        pageFormat: data.pageFormat,
+                        pageWidth: data.pageWidth,
+                        pageHeight: data.pageHeight,
+                        topMargin: data.topMargin,
+                        bottomMargin: data.bottomMargin,
+                        leftMargin: data.leftMargin,
+                        rightMargin: data.rightMargin,
+                        fontFace: data.fontFace,
+                        printHeader: data.printHeader,
+                        printFooter: data.printFooter,
+                        headerPosition: data.headerPosition,
+                        footerPosition: data.footerPosition,
+                        title: data.title,
+                    });
+
+                    this.currentTemplate = {
+                        id: templateId,
+                        name: this.model.get('selectTemplateName'),
+                    };
+                    this.isBodyChanged = false;
+                })
+                .catch(error => {
+                    console.error('Failed to load template:', error);
+                    Espo.Ui.error('Failed to load template');
+                    this.revertSelection();
+                })
+                .finally(() => {
+                    this.isLoadingTemplate = false;
+                    Espo.Ui.notify(false);
+                });
+        });
+    }
+
+    /**
+     * Génère le PDF côté serveur et l'ouvre dans un nouvel onglet.
+     */
+    actionPrint() {
+        const entityType = this.model.get('parentType');
+        const entityId = this.model.get('parentId');
+        const selectTemplateId = this.model.get('selectTemplateId');
+
+        const templateData = {
+            ...this.templateDefaults,
+            ...this.model.attributes,
+        };
+
+        Espo.Ajax.postRequest(
+            `Template/${selectTemplateId}/ComposePdfFactory`,
             {
-                name: 'send',
-                label: 'Send',
-                style: 'primary',
-                onClick: () => this.actionSend(),
-            },
+                entityType,
+                entityId,
+                templateData,
+            }
+        ).then(response => {
+
+            const binaryString = atob(response.pdf);
+            const bytes = new Uint8Array(binaryString.length);
+
+            for (let i = 0; i < binaryString.length; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+
+            const blob = new Blob([bytes], {type: 'application/pdf'});
+            const url = URL.createObjectURL(blob);
+
+            window.open(url, '_blank');
+
+            setTimeout(() => URL.revokeObjectURL(url), 100);
+
+        }).catch(error => {
+
+            console.error('PDF generation failed:', error);
+            Espo.Ui.error('Failed to generate PDF');
+
+        });
+    }
+
+    /**
+     * Bouton « Annuler » : confirme avant de perdre des modifications.
+     */
+    actionCancel() {
+        if (!this.isBodyChanged) {
+            this.close();
+
+            return;
+        }
+
+        this.confirm({
+            message: this.translate('confirmDiscardChanges', 'messages', 'Global'),
+            confirmText: this.translate('Yes'),
+        })
+            .then(() => this.close());
+    }
+
+    /**
+     * @param {function(Object): void} callback
+     */
+    getGridLayout(callback) {
+        const layout = this.getDetailLayout();
+        this.detailLayout = layout;
+
+        callback({
+            type: 'record',
+            layout: this.convertDetailLayout(layout),
+        });
+    }
+
+    /**
+     * Disposition des champs de la modale.
+     *
+     * @returns {Array<Object>}
+     */
+    getDetailLayout() {
+        return [
             {
-                name: 'cancel',
-                label: 'Cancel',
+                rows: [
+                    [
+                        {
+                            name: 'selectTemplate',
+                            label: this.translate('selectTemplate', 'labels'),
+                            type: 'link',
+                            view: 'ext-compose:views/fields/select-template-filtered',
+                            params: {
+                                entity: 'Template',
+                            },
+                        },
+                    ],
+                    [
+                        {
+                            name: 'templateBody',
+                            label: this.translate('templateBody', 'labels'),
+                            type: 'wysiwyg',
+                            view: 'ext-compose:views/fields/wysiwyg-no-theme',
+                            params: {
+                                height: 500,
+                                toolbar: [
+                                    ['style', ['style']],
+                                    ['style', ['bold', 'italic', 'underline', 'clear']],
+                                    ['fontsize', ['fontsize']],
+                                    ['color', ['color']],
+                                    ['para', ['ul', 'ol', 'paragraph']],
+                                    ['height', ['height']],
+                                    ['table', ['espoTable', 'espoLink', 'hr']],
+                                    ['misc', ['codeview', 'fullscreen']],
+                                ],
+                            },
+                        },
+                    ],
+                ],
             },
         ];
+    }
 
-        this.wait(this.loadPhoneNumbers());
+    // Unused functions kept as requested
+
+    /**
+     * @deprecated Non utilisée.
+     */
+    initInsertTemplateEmail() {
+        this.listenTo(this.model, 'insert-template', data => {
+            const body = this.model.get('body') || '';
+
+            if (body !== '' && this.isBodyChanged) {
+                this.confirm({
+                    message: this.translate(
+                        'confirmInsertTemplate',
+                        'messages',
+                        'Email'
+                    ),
+                    confirmText: this.translate('Yes'),
+                })
+                    .then(() => this.insertTemplate(data));
+
+                return;
+            }
+
+            this.insertTemplate(data);
+        });
+
+        this.listenTo(this.model, 'change:body', () => {
+            this.isBodyChanged = true;
+        });
     }
 
     /**
-     * Loads the mobile numbers of the record. Landlines and invalid numbers are
-     * filtered out by the server.
-     *
-     * @return {Promise}
+     * @deprecated Non utilisée.
+     * @param {{body: string}} data
      */
-    loadPhoneNumbers() {
-        return Espo.Ajax
-            .getRequest('ComposeSms/mobileNumbers', {
-                entityType: this.entityType,
-                entityId: this.entityId,
-            })
-            .then(/** @param {Record<string, *>[]} list */ list => {
-                this.phoneNumbers = list.map(item => ({
-                    phoneNumber: item.phoneNumber,
-                    primary: item.primary,
-                    optOut: item.optOut,
-                    typeLabel: item.type ?
-                        this.getLanguage().translateOption(item.type, 'phoneNumber', this.entityType) :
-                        null,
-                }));
-            });
-    }
-
-    /**
-     * Template data.
-     *
-     * @return {Record<string, *>}
-     */
-    data() {
-        return {
-            maxLength: this.maxLength,
-            phoneNumbers: this.phoneNumbers,
-        };
-    }
-
-    afterRender() {
-        this.updateCharacterCount();
-    }
-
-    /**
-     * Updates the character counter below the textarea.
-     */
-    updateCharacterCount() {
-        const length = (this.$el.find('textarea[name="message"]').val() || '').length;
-
-        this.$el.find('.character-count').text(length);
-    }
-
-    /**
-     * Reads and validates the form. The mobile number check is done by the server.
-     *
-     * @return {{phoneNumber: string, message: string}|null} `null` if invalid.
-     */
-    getFormData() {
-        const phoneNumber = (this.$el.find('[name="phoneNumber"]').val() || '').trim();
-        const message = (this.$el.find('textarea[name="message"]').val() || '').trim();
-
-        if (!phoneNumber) {
-            Espo.Ui.warning(this.translate('composeSmsPhoneNumberRequired', 'messages'));
-
-            return null;
-        }
-
-        if (!message) {
-            Espo.Ui.warning(this.translate('composeSmsMessageRequired', 'messages'));
-
-            return null;
-        }
-
-        return {phoneNumber, message};
-    }
-
-    /**
-     * Sends the SMS.
-     */
-    async actionSend() {
-        const data = this.getFormData();
-
-        if (!data) {
-            return;
-        }
-
-        this.disableButton('send');
-        Espo.Ui.notify(this.translate('pleaseWait', 'messages'));
-
-        try {
-            // TODO: adapt to your backend endpoint.
-            await Espo.Ajax.postRequest('ComposeSms/send', {
-                entityType: this.entityType,
-                entityId: this.entityId,
-                phoneNumber: data.phoneNumber,
-                message: data.message,
-            });
-        } catch (e) {
-            this.enableButton('send');
-
-            return;
-        }
-
-        Espo.Ui.success(this.translate('composeSmsSent', 'messages'));
-        this.close();
+    insertTemplateEmail(data) {
+        this.model.set('body', data.body);
     }
 }
