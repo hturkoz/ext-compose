@@ -258,10 +258,13 @@ export default class ComposePdfModalView extends ModalView {
         const entityType = this.model.get('parentType');
         const entityId = this.model.get('parentId');
         const selectTemplateId = this.model.get('selectTemplateId');
+        const templateBody = this.model.get('templateBody') || '';
 
         const templateData = {
             ...this.templateDefaults,
             ...this.model.attributes,
+            body: templateBody,
+            templateBody,
         };
 
         Espo.Ajax.postRequest(
