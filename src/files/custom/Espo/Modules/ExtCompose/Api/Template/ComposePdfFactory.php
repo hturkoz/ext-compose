@@ -40,7 +40,7 @@ use Espo\Tools\Pdf\Params;
 use Espo\Core\Utils\Log; 
 use Espo\Core\Utils\Json;
 
-use Espo\Modules\ExtCompose\Tools\Template\DataTemplate;
+use Espo\Modules\ExtCompose\Tools\Pdf\DataTemplate;
 
 class ComposePdfFactory implements Action  
 {  

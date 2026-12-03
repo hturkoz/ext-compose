@@ -27,7 +27,7 @@
  * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
  ************************************************************************/
 
-namespace Espo\Modules\ExtCompose\Tools\Template;  
+namespace Espo\Modules\ExtCompose\Tools\Pdf;  
   
 use Espo\Tools\Pdf\Template;  
   
