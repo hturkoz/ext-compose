@@ -1,4 +1,4 @@
-# EspoCRM extensions : ext-compose – Compose PDF & SMS for EspoCRM
+# EspoCRM extensions : ext-compose – Compose PDF & SMS
 
 **Create, edit and send documents and SMS messages directly from EspoCRM before finalizing them.**
 
@@ -55,4 +55,4 @@ Whether you need to adjust a customer document, correct some information, person
 ## License
 
 
-See `LICENSE` file.
+See the license in `LICENSE` file.
